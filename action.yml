@@ -45,7 +45,7 @@ runs:
       run: |
         set -euo pipefail
         if [ -z "$MZ_PROXY" ]; then
-          echo "::error::proxy-url is empty. Pass it from a secret: proxy-url: \${{ secrets.PROXY_URL }}"
+          echo "::error::proxy-url is empty. Pass the proxy URL from a repository secret."
           exit 1
         fi
         case "$MZ_PROXY" in
