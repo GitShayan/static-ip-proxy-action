@@ -1,0 +1,52 @@
+name: Test through a real proxy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: proxy
+        uses: ./
+        with:
+          proxy-url: ${{ secrets.TEST_PROXY_URL }}
+          expected-ip: ${{ secrets.TEST_EXPECTED_IP }}
+
+      - name: Later steps use the static IP
+        shell: bash
+        env:
+          WANT: ${{ steps.proxy.outputs.ip }}
+        run: |
+          got=$(curl -s --max-time 20 https://api.ipify.org)
+          echo "curl through HTTPS_PROXY: $got"
+          test "$got" = "$WANT"
+
+      - name: Wrong expected IP must fail
+        id: wrong
+        continue-on-error: true
+        uses: ./
+        with:
+          proxy-url: ${{ secrets.TEST_PROXY_URL }}
+          expected-ip: 192.0.2.1
+          export-env: 'false'
+
+      - name: Check that the wrong-IP run failed
+        shell: bash
+        run: test "${{ steps.wrong.outcome }}" = "failure"
+
+      - id: socks
+        uses: ./
+        with:
+          proxy-url: ${{ secrets.TEST_SOCKS_URL }}
+          expected-ip: ${{ secrets.TEST_EXPECTED_IP }}
+          export-env: 'false'

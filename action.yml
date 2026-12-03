@@ -1,0 +1,85 @@
+name: 'Static IP Proxy Check'
+description: 'Send later steps through your static-IP proxy (HTTPS, HTTP or SOCKS5) and fail early if the outbound IP is wrong.'
+author: 'MazeVPN'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  proxy-url:
+    description: 'Proxy URL, from a secret. Example: https://USER:PASS@203.0.113.42:443 (also http:// and socks5h://).'
+    required: true
+  expected-ip:
+    description: 'The static IP your allowlist expects. If set, the step fails when the outbound IP is different.'
+    required: false
+    default: ''
+  export-env:
+    description: 'Set HTTPS_PROXY, HTTP_PROXY and ALL_PROXY (and lowercase forms) for the following steps of this job.'
+    required: false
+    default: 'true'
+  no-proxy:
+    description: 'Hosts that should not use the proxy (NO_PROXY), comma-separated.'
+    required: false
+    default: 'localhost,127.0.0.1,::1'
+  check-url:
+    description: 'URL that returns the caller IP as plain text.'
+    required: false
+    default: 'https://api.ipify.org'
+
+outputs:
+  ip:
+    description: 'The outbound IP seen through the proxy.'
+    value: ${{ steps.check.outputs.ip }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: check
+      shell: bash
+      env:
+        MZ_PROXY: ${{ inputs.proxy-url }}
+        MZ_EXPECTED: ${{ inputs.expected-ip }}
+        MZ_EXPORT: ${{ inputs.export-env }}
+        MZ_NO_PROXY: ${{ inputs.no-proxy }}
+        MZ_CHECK_URL: ${{ inputs.check-url }}
+      run: |
+        set -euo pipefail
+        if [ -z "$MZ_PROXY" ]; then
+          echo "::error::proxy-url is empty. Pass it from a secret: proxy-url: \${{ secrets.PROXY_URL }}"
+          exit 1
+        fi
+        case "$MZ_PROXY" in
+          http://*|https://*|socks5://*|socks5h://*) ;;
+          *) echo "::error::proxy-url must start with https://, http://, socks5:// or socks5h://"; exit 1 ;;
+        esac
+        # Hide the password part of the URL from logs, also when the value did not come from a secret.
+        rest="${MZ_PROXY#*://}"
+        case "$rest" in
+          *@*) cred="${rest%@*}"; pass="${cred#*:}"; [ -n "$pass" ] && [ "$pass" != "$cred" ] && echo "::add-mask::$pass" ;;
+        esac
+        ip=""
+        for attempt in 1 2 3; do
+          if ip=$(curl --silent --show-error --fail --max-time 20 --proxy "$MZ_PROXY" "$MZ_CHECK_URL"); then break; fi
+          echo "Attempt $attempt failed, retrying in 5 seconds"; sleep 5
+        done
+        ip=$(printf '%s' "$ip" | tr -d '[:space:]')
+        if [ -z "$ip" ]; then
+          echo "::error::Could not reach $MZ_CHECK_URL through the proxy. Check the URL, the port and that the proxy user exists."
+          exit 1
+        fi
+        echo "Outbound IP through the proxy: $ip"
+        echo "ip=$ip" >> "$GITHUB_OUTPUT"
+        if [ -n "$MZ_EXPECTED" ] && [ "$ip" != "$MZ_EXPECTED" ]; then
+          echo "::error::Outbound IP is $ip, expected $MZ_EXPECTED. Stopping before any allowlisted call."
+          exit 1
+        fi
+        if [ "$MZ_EXPORT" = "true" ]; then
+          {
+            echo "HTTPS_PROXY=$MZ_PROXY"; echo "https_proxy=$MZ_PROXY"
+            echo "HTTP_PROXY=$MZ_PROXY";  echo "http_proxy=$MZ_PROXY"
+            echo "ALL_PROXY=$MZ_PROXY";   echo "all_proxy=$MZ_PROXY"
+            echo "NO_PROXY=$MZ_NO_PROXY"; echo "no_proxy=$MZ_NO_PROXY"
+          } >> "$GITHUB_ENV"
+          echo "Proxy variables set for the next steps of this job."
+        fi
+        echo "### Outbound IP: \`$ip\`" >> "$GITHUB_STEP_SUMMARY"
